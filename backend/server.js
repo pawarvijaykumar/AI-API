@@ -1,53 +1,48 @@
-const express = require("express");
+import "dotenv/config";
+import express from "express";
+import { z } from "zod";
+import { MODELS } from "./src/data/models.js";
+import { calculateCost } from "./src/services/cost.js";
 
 const app = express();
-const PORT = 5000;
-
 app.use(express.json());
 
-// 1. Logging middleware
-function logger(req, res, next) {
-  console.log(req.method, req.url);
-  next();
-}
+app.get("/health", (req, res) => res.json({ status: "ok" }));
 
-app.use(logger);
-
-// 2. Health API
-app.get("/health", (req, res) => {
-  res.status(200).json({
-    status: "ok",
-    message: "Backend is running",
-  });
+const calculateSchema = z.object({
+  model: z.string().min(1),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  thinkingTokens: z.number().int().nonnegative().default(0),
 });
 
-// 3. Models API
-app.get("/models", (req, res) => {
-  res.json({
-    success: true,
-    data: ["GPT", "Gemini", "Claude"],
-  });
+app.post("/calculate", (req, res) => {
+  const parsed = calculateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid input", details: parsed.error.issues });
+  }
+
+  const { model, inputTokens, outputTokens, thinkingTokens } = parsed.data;
+  const prices = MODELS[model];
+  if (!prices) {
+    return res.status(404).json({ error: `Unknown model: ${model}` });
+  }
+
+  const costUSD = calculateCost(prices, inputTokens, outputTokens, thinkingTokens);
+  res.json({ model, inputTokens, outputTokens, thinkingTokens, costUSD });
 });
 
-// 4. 404 HANDLER - WRITE HERE
-app.use((req, res) => {
-  res.status(404).json({
-    success: false,
-    message: "Route not found",
-  });
-});
+// 404 handler
+app.use((req, res) => res.status(404).json({ error: "Route not found" }));
 
-// 5. ERROR HANDLER - WRITE AFTER 404
+// Error handler (4 arguments zaroori hain)
 app.use((err, req, res, next) => {
+  if (err.type === "entity.parse.failed") {
+    return res.status(400).json({ error: "Invalid JSON body" });
+  }
   console.error(err);
-
-  res.status(500).json({
-    success: false,
-    message: "Internal server error",
-  });
+  res.status(500).json({ error: "Internal server error" });
 });
 
-// 6. Start server
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
